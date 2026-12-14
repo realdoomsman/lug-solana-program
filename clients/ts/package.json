@@ -1,0 +1,28 @@
+{
+  "name": "@vouch/program-client",
+  "version": "0.1.0",
+  "description": "TypeScript client for the LUG Anchor program (crate `vouch`; IDL, types, PDA helpers)",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    "./idl": "./src/idl/vouch.json"
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "sync-idl": "node scripts/sync-idl.mjs",
+    "build": "node scripts/sync-idl.mjs && tsc -p tsconfig.json",
+    "test": "node scripts/sync-idl.mjs && tsc -p tsconfig.json && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "@anchor-lang/core": "1.2.2",
+    "@solana/web3.js": "^1.98.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "name": "lug.fun",
+  "description": "LUG: borrow SOL against pump.fun coins without selling them",
+  "notification": "Pre-audit. Fill source_code/source_revision/auditors and publish with `anchor program deploy --security-metadata` only for an audited, solana-verify'd release (SPEC §10).",
+  "project_url": "https://lug.fun",
+  "contacts": ["email:security@lug.fun"],
+  "policy": "https://lug.fun/security",
+  "preferred_languages": ["en"],
+  "source_code": "https://github.com/<OWNER>/<PUBLIC_PROGRAM_REPO>",
+  "source_release": "v0.1.0",
+  "source_revision": "",
+  "auditors": [],
+  "version": "0.1.0"
+}

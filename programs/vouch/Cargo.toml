@@ -1,0 +1,46 @@
+[package]
+name = "vouch"
+version = "0.1.0"
+description = "LUG: borrow SOL against pump.fun coins (lug.fun)"
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "vouch"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+# Devnet staging only (constants.rs "devnet staging only"): R gate 20 SOL, 10 min seasoning,
+# manipulation cap ×10. Off by default; compiles only with the devnet program ID.
+devnet-gates = []
+
+[dependencies]
+anchor-lang = { version = "1.2.2", features = ["init-if-needed"] }
+anchor-spl = { version = "1.2.2", default-features = false, features = ["associated_token", "token", "token_2022", "solana-v3"] }
+bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+
+[dev-dependencies]
+# Cargo.lock pins LiteSVM's Rust-1.89-compatible dependency graph.
+litesvm = "0.15.0"
+solana-message = "4"
+solana-transaction = "4"
+solana-signer = "3"
+solana-keypair = "3"
+solana-account = "4"
+solana-clock = "3"
+serde_json = "1"
+base64 = "0.22"
+agave-feature-set = "4"
+# property tests (tests/prop_math.rs); no fork/timeout keeps the graph small and Rust-1.89-compatible
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

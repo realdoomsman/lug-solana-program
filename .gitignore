@@ -1,0 +1,13 @@
+.anchor
+.DS_Store
+target
+**/*.rs.bk
+node_modules
+test-ledger
+.yarn
+.surfpool
+.keys/
+programs/vouch/tests/fixtures/pump_amm.so
+__pycache__/
+programs/vouch/tests/fixtures/fake_*.so
+programs/vouch/tests/fixtures/vouch_*.so
