@@ -1,14 +1,14 @@
 {
   "name": "lug.fun",
   "description": "LUG: borrow SOL against pump.fun coins without selling them",
-  "notification": "Pre-audit. Fill source_code/source_revision/auditors and publish with `anchor program deploy --security-metadata` only for an audited, solana-verify'd release (SPEC §10).",
+  "notification": "No external audit yet: internal review rounds only. Verifiable build: solana-verify executable hash 147c8af4384e1818c9dc24dbedfb42d4ccf730e45e8309232f8b782785cfe90d from source_revision.",
   "project_url": "https://lug.fun",
   "contacts": ["email:security@lug.fun"],
   "policy": "https://lug.fun/security",
   "preferred_languages": ["en"],
-  "source_code": "https://github.com/<OWNER>/<PUBLIC_PROGRAM_REPO>",
-  "source_release": "v0.1.0",
-  "source_revision": "",
+  "source_code": "https://github.com/realdoomsman/lug-solana-program",
+  "source_release": "v1.0.0",
+  "source_revision": "0ab366f83057127f319b2e0ef8c5503831464af4",
   "auditors": [],
-  "version": "0.1.0"
+  "version": "1.0.0"
 }
