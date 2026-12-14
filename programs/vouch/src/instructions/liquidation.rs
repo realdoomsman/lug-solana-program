@@ -147,15 +147,17 @@ pub(crate) fn sale_cap(
 ///   base unit (q64.64) from its pre-send quote; 0 = none. A price, not a lamport total: a
 ///   front-run makes HARD/expiry sales sell *more* tokens for the same lamports.
 ///
-/// `oracle_cap` bounds the oracle term (R9-M1): HARD and Expiry sales whose loan is past
-/// LT_full on the prior-slot confirmation pair (`Health::ltv_last`) pass the debt owed, so a
-/// sale that repays the lenders is never refused because the anchor lags a fast slide (at 83%
-/// LTV / 90% LT the cushion between the trigger and bad debt is only 10%). The floor still
-/// guards everything above the debt, i.e. the borrower's surplus, whose loss to a
-/// third-party dump OWNER-SPEC §7.4 accepts; once spot no longer covers the debt the full
-/// oracle term applies again. Every other sale passes `u64::MAX` (no cap): a breach that is
-/// HARD on the in-transaction spot only (a same-slot dump past LT_full of a SOFT breach, or of
-/// a healthy expired loan) keeps the full floor.
+/// `confirmed_debt` (R9-M1, K-22): HARD and Expiry sales whose loan is past LT_full on the
+/// prior-slot confirmation pair (`Health::ltv_last`) pass `Some(debt)`: their oracle term is
+/// capped at the debt, and when the newest earlier-slot sample (`Prices::p_sale_newest`)
+/// already prices the sale below the debt, at that quote less SLIDE_FLOOR_SLACK_BPS (25%). A
+/// sale lands at the real pool price in a fast slide, also once the pool no longer pays the
+/// debt, instead of reverting until the slide stops (K-22: 1.2–2.1 SOL bad debt per loan at
+/// 3 %/s). The branch is decided on a prior-slot sample: a same-slot dump keeps the floor at
+/// min(anchor term, debt), and a keeper passing `min_px_q64` = 0 cannot sell below either
+/// bound. Every other sale passes `None`: a breach that is HARD on the in-transaction spot only
+/// (a same-slot dump past LT_full of a SOFT breach, or of a healthy expired loan), SOFT,
+/// protection and Diamond sales keep the full floor.
 ///
 /// Residual (R6b-L1): two attacker dump-crank bundles among the three newest samples (slot
 /// order won, or a keeper crank dropped by the 2 s spacing) make the median dumped; with
@@ -165,9 +167,16 @@ pub(crate) fn sale_cap(
 /// Diamond sales (a fall faster than 6% per 2–4 s anchor lag fails with `Slippage` until it
 /// slows or the auction opens at 60 s): `docs/oracle-attack.md` §7.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn sale_min_out(px: &Px, prices: &Prices, tokens: u64, expected: u64, slip_bps: u64, min_px_q64: u128, oracle_cap: u64) -> Result<u64> {
+pub(crate) fn sale_min_out(px: &Px, prices: &Prices, tokens: u64, expected: u64, slip_bps: u64, min_px_q64: u128, confirmed_debt: Option<u64>) -> Result<u64> {
     let p_ref = prices.p_sale_anchor.ok_or(VouchError::StaleOracle)?;
-    let oracle_floor = oracle_min_out(&px.snap, px.p_mid, p_ref, tokens, slip_bps.min(ORACLE_FLOOR_SLIP_MAX_BPS))?.min(oracle_cap);
+    let mut oracle_floor = oracle_min_out(&px.snap, px.p_mid, p_ref, tokens, slip_bps.min(ORACLE_FLOOR_SLIP_MAX_BPS))?;
+    if let Some(debt) = confirmed_debt {
+        oracle_floor = oracle_floor.min(debt);
+        let at_newest = oracle_min_out(&px.snap, px.p_mid, prices.p_sale_newest.ok_or(VouchError::StaleOracle)?, tokens, 0)?;
+        if at_newest < debt {
+            oracle_floor = oracle_floor.min(bps_floor(at_newest, BPS - SLIDE_FLOOR_SLACK_BPS)?);
+        }
+    }
     let keeper_floor = to_u64(mul_div_ceil(tokens as u128, min_px_q64, Q64)?)?;
     Ok(bps_floor(expected, BPS - slip_bps)?.max(oracle_floor).max(keeper_floor))
 }
@@ -444,14 +453,15 @@ pub fn handle_liquidate(ctx: Context<Liquidate>, min_px_q64: u128) -> Result<()>
     let tokens = sale_cap(&a.sale.oracle, &px, &prices, m.tier, tokens, n.ts, ForcedSale::Liquidation)?;
     let expected = px.snap.quote_sell(tokens)?;
     let slip = slip_bps(n.ts - loan.breach_since);
-    // R9-M1: HARD/Expiry sales sell the whole debt × (1 + π); their oracle term is capped at
-    // the debt so a sale that repays the lenders lands during a fast slide, but only when the
+    // R9-M1/K-22: HARD/Expiry sales sell the whole debt × (1 + π); their oracle term is capped
+    // at the debt (and, once the newest prior-slot sample prices the sale below the debt, at
+    // that quote − 25%) so the sale lands during a fast slide, but only when the
     // breach is past LT_full on the prior-slot confirmation pair too. Classified on spot
     // alone, a same-slot dump could turn a confirmed SOFT breach (LT < LT_full) into a HARD
     // sale of the whole position at the dumped price; a healthy expired loan is not urgent
-    // either, so both keep the full surplus floor.
-    let oracle_cap = if matches!(kind, LiqKind::Hard | LiqKind::Expiry) && h.ltv_last >= lt_full { h.debt } else { u64::MAX };
-    let min_out = sale_min_out(&px, &prices, tokens, expected, slip, min_px_q64, oracle_cap)?;
+    // either, so both keep the full floor.
+    let confirmed = matches!(kind, LiqKind::Hard | LiqKind::Expiry) && h.ltv_last >= lt_full;
+    let min_out = sale_min_out(&px, &prices, tokens, expected, slip, min_px_q64, confirmed.then_some(h.debt))?;
     charge_dislocation(&a.sale.oracle, &px, &prices, expected, n.ts, kind == LiqKind::Soft2)?;
 
     let pool_key = a.pool.key();
@@ -912,7 +922,7 @@ pub fn handle_execute_protection(ctx: Context<ExecuteProtection>, kind: u8, min_
     };
     require!(tokens > 0, VouchError::NotSellable);
     let expected = px.snap.quote_sell(tokens)?;
-    let min_out = sale_min_out(&px, &prices, tokens, expected, PROTECTION_SLIP_BPS, min_px_q64, u64::MAX)?;
+    let min_out = sale_min_out(&px, &prices, tokens, expected, PROTECTION_SLIP_BPS, min_px_q64, None)?;
     if kind != PROTECTION_TP {
         // H-2/F-1: ADL/SL fire whole or wait for room in their share of the sale
         // window, and book their dislocation gain. Take-profit is voluntary: it fires

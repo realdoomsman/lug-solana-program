@@ -907,7 +907,7 @@ pub fn handle_sell_diamond_slice(ctx: Context<SellDiamondSlice>, min_px_q64: u12
     let expected = px.snap.quote_sell(tokens)?;
     let at_floor = floor_proceeds(tokens, floor)?;
     require!(expected >= at_floor, VouchError::DiamondFloor);
-    let min_out = sale_min_out(&px, &prices, tokens, expected, DIAMOND_SLIP_BPS, min_px_q64, u64::MAX)?.max(at_floor);
+    let min_out = sale_min_out(&px, &prices, tokens, expected, DIAMOND_SLIP_BPS, min_px_q64, None)?.max(at_floor);
     charge_dislocation(&a.sale.oracle, &px, &prices, expected, n.ts, true)?;
 
     let pool_key = a.pool.key();

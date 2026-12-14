@@ -179,6 +179,12 @@ pub const DEFAULT_MANIP_K_BPS: u16 = 7_600;
 /// stored above it before it was lowered (devnet markets) is read as the ceiling
 /// (`io::observe`, `add_collateral`).
 pub const MAX_MANIP_K_BPS: u16 = 8_000;
+// Invariant for the confirmed-slide floor (SLIDE_FLOOR_SLACK_BPS): open/add_collateral cap a
+// market's Flex collateral at spot value ≤ k·f_a·R_locked / TIER.ltv0 (`collateral_within_manip_cap`
+// with the tier LTV0), so with k < TIER.ltv0 (both in bps) that collateral is worth less than
+// f_a·R_locked, the round-trip fee an attacker pays to dump and rebuy the pool: holding a dump
+// through the samples to reach the 25% branch costs more than the loan can return.
+const _: () = assert!(MAX_MANIP_K_BPS < TIER.ltv0_bps);
 /// Diamond's floor proofs (D4-H1, ≤ 27% of the price at open) assume π ≤ 8%: `raise_diamond`
 /// refuses while Config.penalty_bps is above this (review 9 R9-I2). Diamond is off at launch.
 pub const DIAMOND_MAX_PENALTY_BPS: u16 = 800;
@@ -248,6 +254,14 @@ pub const SLIP_MAX_BPS: u64 = 2_500;
 /// ladder above widens only the live-quote term, because the anchor already follows a real
 /// fall (`Prices::p_sale_anchor`). 6% = the ladder's second step.
 pub const ORACLE_FLOOR_SLIP_MAX_BPS: u64 = 600;
+/// K-22 fast slides: once the newest earlier-slot sample shows the sale no longer paying the
+/// debt, a HARD/Expiry sale whose breach is past LT_full on the prior-slot confirmation pair
+/// may fill down to that sample's quote less this, so it lands at the real pool price while
+/// the median anchor lags (the newest sample trails a 5 %/s slide by ~1–2 s at the keeper's
+/// cadence) instead of reverting until the slide stops. It bounds what a compromised keeper
+/// (`min_px_q64` = 0) can sell for; a dump held through a sample to reach it does not pay
+/// while k < the tier's LTV0 (`MAX_MANIP_K_BPS`, below; HIGH-LTV.md §5.1).
+pub const SLIDE_FLOOR_SLACK_BPS: u64 = 2_500;
 
 // ---------------------------------------------------------------- protection (§6.9, §5.3)
 pub const ADL_PENALTY_BPS: u64 = 100;

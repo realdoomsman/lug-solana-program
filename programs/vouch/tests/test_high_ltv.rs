@@ -464,6 +464,13 @@ struct SlideOutcome {
     /// uncapped pre-fix oracle floor would have refused
     reverts: Vec<String>,
     pre_fix_refused_at_sale: bool,
+    /// the R9-M1 floor (min(anchor term, debt), before K-22) would have refused the landing
+    /// attempt: the anchor stood above the pool by more than the slip and the sale paid less
+    /// than the debt (a shortfall was written off)
+    r9_m1_refused_at_sale: bool,
+    /// lender share prices not lower after the sale; the loan was fully repaid by its sale
+    lenders_whole: bool,
+    repaid: bool,
 }
 
 /// R9-M1: a maxed 83% loan; the price is put just above the trigger and left for the oracle to
@@ -511,11 +518,9 @@ fn slide(step_bps: u64, slide_s: i64) -> SlideOutcome {
                 let e = ev.last().expect("Liquidated event");
                 let l = env.loan(&loan);
                 let p1 = env.pool();
-                assert!(share_price_not_lower(&p0, &p1, 0) && share_price_not_lower(&p0, &p1, 1), "lenders lost");
                 env.assert_vault_invariant();
                 env.assert_collateral_invariant(&fx, &[loan]);
                 assert_eq!(e.kind, 3, "a HARD sale");
-                assert_eq!(l.status, vouch::LoanStatus::Repaid, "the sale repaid the loan");
                 return SlideOutcome {
                     t_trigger: t_trigger.expect("a sale without a HARD flag"),
                     t_sold: t,
@@ -524,6 +529,9 @@ fn slide(step_bps: u64, slide_s: i64) -> SlideOutcome {
                     bad_debt: p1.bad_debt_total - p0.bad_debt_total,
                     reverts,
                     pre_fix_refused_at_sale: pre_fix_refused,
+                    r9_m1_refused_at_sale: pre_fix_refused && p1.bad_debt_total > p0.bad_debt_total,
+                    lenders_whole: share_price_not_lower(&p0, &p1, 0) && share_price_not_lower(&p0, &p1, 1),
+                    repaid: l.status == vouch::LoanStatus::Repaid,
                 };
             }
             Err(e) => reverts.push(format!("t={t}: {}", error_code(&e))),
@@ -545,6 +553,7 @@ fn r9_m1_slide_1pct_per_s_sells_before_the_debt_is_at_risk() {
     assert!(o.t_sold - o.t_trigger <= 6, "sold {} s after the trigger", o.t_sold - o.t_trigger);
     assert!(o.proceeds_bps >= BPS && o.value_bps >= BPS, "proceeds no longer cover the debt");
     assert_eq!(o.bad_debt, 0, "lender loss");
+    assert!(o.lenders_whole && o.repaid);
 }
 
 /// R9-M1 at 2%/s: the same, and the control: at the attempt that sold, the uncapped pre-fix
@@ -560,7 +569,75 @@ fn r9_m1_slide_2pct_per_s_sells_before_the_debt_is_at_risk() {
     assert!(o.t_sold - o.t_trigger <= 6, "sold {} s after the trigger", o.t_sold - o.t_trigger);
     assert!(o.proceeds_bps >= BPS, "proceeds no longer cover the debt");
     assert_eq!(o.bad_debt, 0, "lender loss");
+    assert!(o.lenders_whole && o.repaid);
     assert!(o.pre_fix_refused_at_sale, "control: the pre-fix floor would have let this sale through too");
+}
+
+/// K-22: at 3, 4 and 5 %/s the pool falls through the debt within seconds of the trigger,
+/// while the median anchor trails it by more than the floor's slip. The R9-M1 floor
+/// (min(anchor term, debt)) refused every attempt until the slide stopped (fork: 1.2–2.1 SOL
+/// bad debt per loan); with the confirmed-slide floor (newest prior-slot sample − 25% once it
+/// prices the sale below the debt) the HARD sale lands a few seconds after the trigger and
+/// the write-off stays a fraction of the debt.
+fn fast_slide(step_bps: u64) -> SlideOutcome {
+    let o = slide(step_bps, 20);
+    println!(
+        "slide {}%/s: trigger t={} s, sold t={} s, proceeds/debt {} bps, value/debt {} bps, bad debt {}, reverts {:?}, R9-M1 floor refused at the sale: {}",
+        step_bps / 100, o.t_trigger, o.t_sold, o.proceeds_bps, o.value_bps, o.bad_debt, o.reverts, o.r9_m1_refused_at_sale
+    );
+    assert!(o.t_sold - o.t_trigger <= 6, "sold {} s after the trigger", o.t_sold - o.t_trigger);
+    // sold at the real pool price while the bag was still worth ≥ 85% of the debt: the
+    // write-off is that shortfall, well inside the 25% bound
+    assert!(o.value_bps >= BPS * 85 / 100, "value/debt {} bps at the sale", o.value_bps);
+    o
+}
+
+#[test]
+fn k22_slide_3pct_per_s_sells_within_the_slide() {
+    fast_slide(300);
+}
+
+#[test]
+fn k22_slide_4pct_per_s_sells_within_the_slide() {
+    fast_slide(400);
+}
+
+#[test]
+fn k22_slide_5pct_per_s_sells_within_the_slide() {
+    let o = fast_slide(500);
+    assert!(o.value_bps < BPS && o.bad_debt > 0, "control: at 5%/s the landing sale pays less than the debt");
+    assert!(o.r9_m1_refused_at_sale, "control: the R9-M1 floor would have refused this sale");
+}
+
+/// K-22, the floor's bounds. A HARD breach confirmed on prior-slot samples with the newest
+/// sample pricing the sale below the debt: a keeper passing `min_px_q64` = 0 (compromised, or
+/// sandwiched) cannot sell more than 25% under that sample (a same-slot dump to ×0.7 is
+/// refused), the honest sale at the pool price lands and the shortfall is written off.
+#[test]
+fn k22_below_debt_floor_bounds_a_zero_min_px_sale() {
+    let mut env = Env::new();
+    let fx = env.setup_market(LAUNCH);
+    let (b, loan, _) = open_max(&mut env, &fx, SOL);
+    // ×0.8: the bag (≈ 1.1 × debt at the trigger) is now worth less than the debt; the
+    // samples and the flag see it on prior slots
+    env.move_price(&fx, 80, 100);
+    confirm_and_flag(&mut env, &fx, &loan);
+    assert_eq!(env.loan(&loan).breach_kind, vouch::BreachKind::Hard);
+    let c0 = env.loan(&loan).collateral;
+    let s = (env.token_amount_of(&fx.base_vault), env.token_amount_of(&fx.quote_vault), env.svm.get_account(&fx.pool).unwrap());
+    front_run(&mut env, &fx, 83_666, 100_000); // price × 0.7
+    let e = liquidate(&mut env, &fx, &loan, &b.pubkey()).expect_err("a sale 30% under the newest sample passed");
+    assert!(e.contains("Slippage") || e.contains("0x1774"), "{e}");
+    assert_eq!(env.loan(&loan).collateral, c0);
+    env.set_token_amount(&fx.base_vault, s.0);
+    env.set_token_amount(&fx.quote_vault, s.1);
+    env.set(fx.pool, s.2);
+    env.next_slot();
+    let p0 = env.pool();
+    let m = liquidate(&mut env, &fx, &loan, &b.pubkey()).expect("the slide sale at the pool price");
+    assert_eq!(events::<vouch::events::Liquidated>(&m.logs).last().unwrap().kind, 3, "a HARD sale");
+    assert!(env.pool().bad_debt_total > p0.bad_debt_total, "below the debt: the shortfall is written off");
+    env.assert_vault_invariant();
 }
 
 /// A same-slot front-run that sells into the pool along its constant product: the quote side
@@ -574,7 +651,9 @@ fn front_run(env: &mut Env, fx: &Fx, num: u64, den: u64) {
 /// R9-M1 at launch terms (LT = LT_full = 90%): a HARD breach confirmed on prior-slot samples
 /// is sold under a same-slot front-run as long as the proceeds repay the debt (the borrower's
 /// surplus is what the dump takes, OWNER-SPEC §7.4); a front-run deep enough that the bag no
-/// longer covers the debt is still refused by the oracle floor (capped at the debt).
+/// longer covers the debt is still refused by the oracle floor (capped at the debt). K-22:
+/// the prior-slot samples price the sale above the debt, so the same-slot dump does not open
+/// the 25% below-debt branch.
 #[test]
 fn r9_m1_launch_sandwich_sells_only_while_the_debt_is_repaid() {
     let mut env = Env::new();

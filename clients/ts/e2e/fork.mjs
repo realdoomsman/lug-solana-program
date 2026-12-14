@@ -102,13 +102,17 @@ export async function poolPriceQ64(baseVault, quoteVault, ammPool) {
 export const TERMS = {
   legacy: { ltv0Bps: 3000, warnBps: 4000, ltBps: 5000, ltFullBps: 6000 },
   owner: { ltv0Bps: 8300, warnBps: 8700, ltBps: 9000, ltFullBps: 9000 },
+  // the mainnet listing default (CoinMax m4 at LTV 70%): sold at 85% (SOFT = HARD)
+  r70: { ltv0Bps: 7000, warnBps: 8000, ltBps: 8500, ltFullBps: 8500 },
 };
 
 /**
  * Pool, market and keeper/admin setup on a fresh fork; returns everything the cases need.
  * opts.terms (TERMS.legacy), opts.graduatedAgeS (200 d), opts.refPriceQ64 (the pool price, so
  * the stable price starts at spot), opts.season (true: 72 h travel + 32 TWAP cranks; false:
- * nothing after the listing, the owner spec's zero wait).
+ * nothing after the listing, the owner spec's zero wait), opts.baseDebtCapBps (base_debt_cap
+ * as bps of the pool's real SOL reserve, e.g. CoinMax's 16; default 10,000 SOL), opts.manipK
+ * (set_manip_k after the listing; default the program's 7600).
  */
 export async function setupMarket(opts = {}) {
   const terms = opts.terms ?? TERMS.legacy;
@@ -188,7 +192,7 @@ export async function setupMarket(opts = {}) {
       tier: 0,
       ...terms,
       maxTermDays: 30,
-      baseDebtCap: new BN((10_000n * SOL).toString()),
+      baseDebtCap: new BN((opts.baseDebtCapBps ? (BigInt(await tokenAmount(quoteVault)) * BigInt(opts.baseDebtCapBps)) / 10_000n : 10_000n * SOL).toString()),
       insiderBps: 0,
       graduatedAt: new BN(now - (opts.graduatedAgeS ?? 200 * 86_400)),
       refPriceQ64: new BN(refPriceQ64.toString()),
@@ -214,6 +218,13 @@ export async function setupMarket(opts = {}) {
     })
     .rpc();
   log("market listed");
+  if (opts.manipK) {
+    await program.methods
+      .setManipK(opts.manipK)
+      .accountsStrict({ authority: deployer.publicKey, config: pda.config(), market: s.market, oracle: pda.oracle(s.market) })
+      .rpc();
+    log("manip k", opts.manipK);
+  }
 
   const crankIx = () =>
     program.methods
@@ -319,7 +330,7 @@ export async function saleLookupTable(ctx, ix) {
 }
 
 /** Send `ixs` as a v0 transaction through `alt`; returns the confirmed transaction. */
-export async function sendV0(ixs, alt, cu, microLamportsPerCu = 0) {
+export async function sendV0(ixs, alt, cu, microLamportsPerCu = 0, extraSigners = []) {
   const budget = [ComputeBudgetProgram.setComputeUnitLimit({ units: cu })];
   if (microLamportsPerCu > 0) budget.push(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: microLamportsPerCu }));
   const msg = new TransactionMessage({
@@ -328,7 +339,7 @@ export async function sendV0(ixs, alt, cu, microLamportsPerCu = 0) {
     instructions: [...budget, ...ixs],
   }).compileToV0Message([alt]);
   const vtx = new VersionedTransaction(msg);
-  vtx.sign([deployer]);
+  vtx.sign([deployer, ...extraSigners]);
   const size = vtx.serialize().length;
   const sig = await conn.sendTransaction(vtx);
   await conn.confirmTransaction(sig, "confirmed");

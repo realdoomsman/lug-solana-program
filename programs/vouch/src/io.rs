@@ -242,6 +242,9 @@ pub struct Prices {
     /// earlier-slot confirmation samples, all ≤ 15 s old; the confirmation pair on a young
     /// ring; `None` = stale
     pub p_sale_anchor: Option<u128>,
+    /// the newest earlier-slot confirmation sample, ≤ 15 s old: decides and prices the
+    /// confirmed-slide floor of HARD/Expiry sales (K-22, `sale_min_out`)
+    pub p_sale_newest: Option<u128>,
     pub p_stable: u128,
     pub appended: bool,
     pub twap30_now: u128,
@@ -292,6 +295,7 @@ pub fn observe(market_key: Pubkey, market: &mut Market, oracle: &AccountLoader<O
         p_confirm,
         p_cure,
         p_sale_anchor: c.sale_anchor,
+        p_sale_newest: c.newest,
         p_stable: r.p_stable_q64,
         appended: r.appended,
         twap30_now: r.twap30_q64,

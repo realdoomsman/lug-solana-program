@@ -103,6 +103,8 @@ pub struct ConfReads {
     pub pair: Option<(u128, u128)>,
     /// `Oracle::sale_anchor`
     pub sale_anchor: Option<u128>,
+    /// the newest earlier-slot sample when ≤ 15 s old (the confirmed-slide floor, K-22)
+    pub newest: Option<u128>,
 }
 
 /// `p · m`, `None` on overflow, with u64 multiplies only when `m` < 2³² (an SBF u128
@@ -248,7 +250,7 @@ impl Oracle {
     /// separate scans (unit test `conf_reads_match_the_separate_scans`).
     pub fn conf_reads(&self, window: i64, before_slot: u64, now_ts: i64) -> ConfReads {
         let n = self.conf_count as usize;
-        let mut r = ConfReads { twap_conf: None, pair: None, sale_anchor: None };
+        let mut r = ConfReads { twap_conf: None, pair: None, sale_anchor: None, newest: None };
         let Some(ke) = (0..n).find(|&k| self.conf_back(k).slot < before_slot) else {
             return r;
         };
@@ -268,6 +270,7 @@ impl Oracle {
             k += 1;
         }
         let a_fresh = now_ts - a.ts <= CONF_MAX_HOLD_S;
+        r.newest = a_fresh.then(|| a.p());
         if let Some(b) = b {
             if a_fresh {
                 r.pair = Some((a.p(), b.p()));

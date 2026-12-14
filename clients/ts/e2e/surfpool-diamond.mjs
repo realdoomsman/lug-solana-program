@@ -1,6 +1,6 @@
 // Diamond (SPEC §3.6) end-to-end on a Surfpool mainnet fork (setup in fork.mjs):
 //   A. open_diamond → maturity + 24 h grace (time travel) → mark_diamond_default → one keeper
-//      slice through the real pump sell_v2 CPI (v0 tx + ALT): debt × 1.05 sold, the rest
+//      slice through the real pump sell_v2 CPI (v0 tx + ALT): debt × 1.08 sold, the rest
 //      returned to the borrower in the same tx, proceeds == pump's own SellEvent.
 //   B. open_diamond → a whale really dumps the pool ~70% → no price path exists (Flex flag
 //      cannot load the loan, no default before maturity, no slice) → the borrower repays and
@@ -57,6 +57,30 @@ async function main() {
   const px = priceAccounts(m);
   const dm = pda.diamondMarket(s.market);
   const book = pda.diamondBook();
+
+  // ---- Diamond's floor proofs need π ≤ 8% (review 9 R9-I2): the admin lowers the default
+  // penalty first, keeping every other parameter as it is
+  const cfg = await program.account.config.fetch(pda.config());
+  const pool = await program.account.pool.fetch(pda.pool());
+  await program.methods
+    .setParams({
+      lenderShareBps: pool.lenderShareBps,
+      insuranceShareBps: pool.insuranceShareBps,
+      treasuryShareBps: pool.treasuryShareBps,
+      rate: pool.rate,
+      utilCapBps: pool.utilCapBps,
+      juniorMinBps: pool.juniorMinBps,
+      juniorWeightBps: pool.juniorWeightBps,
+      originationBps: cfg.originationBps,
+      penaltyBps: 800,
+      maxLoan: cfg.maxLoan,
+      maxBook: cfg.maxBook,
+      outsideLpEnabled: cfg.outsideLpEnabled,
+      teamRegistryHash: cfg.teamRegistryHash,
+    })
+    .accountsStrict({ admin: deployer.publicKey, config: pda.config(), pool: pda.pool() })
+    .rpc();
+  log("default penalty lowered to 8% for Diamond");
 
   // ---- the admin raise path turns Diamond on (off by default)
   await program.methods.setDiamondBook(DIAMOND.BOOK_MAX_BPS).accountsStrict({ authority: deployer.publicKey, config: pda.config(), book, systemProgram: SystemProgram.programId }).rpc();
@@ -164,7 +188,7 @@ async function main() {
   la = await program.account.diamondLoan.fetch(loanA);
   log("A: slice v0 tx", size, "bytes,", tx.meta.computeUnitsConsumed, "CU; status", JSON.stringify(la.status));
   assert.ok(tx.meta.logMessages.some((x) => x.includes("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA invoke [2]")), "sell_v2 CPI into the real pump AMM");
-  assert.equal(JSON.stringify(la.status), '{"repaid":{}}', "one slice covered debt × 1.05");
+  assert.equal(JSON.stringify(la.status), '{"repaid":{}}', "one slice covered debt × 1.08");
   assert.equal(sold + returned, A.c, "sold + returned == collateral");
   assert.ok(returned > (A.c * 7n) / 10n, "≈ 79% of the tokens returned");
   assert.ok(tx.meta.computeUnitsConsumed * 10 <= LIQUIDATE_CU_LIMIT * 7, "≥ 30% CU headroom");
@@ -174,7 +198,7 @@ async function main() {
   assert.equal(evField(sellEvent, "user_quote_amount_out", "userQuoteAmountOut"), evField(ours, "proceeds", "proceeds"), "VOUCH booked pump's user_quote_amount_out");
   assert.equal(evField(sellEvent, "base_amount_in", "baseAmountIn"), sold, "pump sold exactly our tokens");
   assert.equal(evField(ours, "debt_repaid", "debtRepaid"), PRINCIPAL);
-  assert.equal(evField(ours, "penalty", "penalty"), PRINCIPAL / 20n, "5% default penalty");
+  assert.equal(evField(ours, "penalty", "penalty"), (PRINCIPAL * 8n) / 100n, "8% penalty frozen at open");
   await send([await closeIx(A.borrower, loanA)], [A.borrower]);
   log("A: OK, real PumpSwap sell_v2 Diamond default slice on a mainnet fork");
 
