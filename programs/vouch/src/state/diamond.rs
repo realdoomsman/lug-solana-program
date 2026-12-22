@@ -80,14 +80,14 @@ impl DiamondMarket {
     }
 
     /// Roll the hourly growth window and add `debt` (same rule as `Market::bump_growth_window`).
-    pub fn bump_growth_window(&mut self, now: i64, debt: u64, cap: u64) -> Result<()> {
+    pub fn bump_growth_window(&mut self, now: i64, debt: u64, cap: u64, window_bps: u16) -> Result<()> {
         if now - self.window_start_ts >= HOUR {
             self.window_start_ts = now;
             self.window_new_debt = 0;
         }
         self.window_new_debt = add(self.window_new_debt, debt)?;
         require!(
-            self.window_new_debt <= bps_floor(cap, GROWTH_WINDOW_BPS)?,
+            self.window_new_debt <= bps_floor(cap, window_bps as u64)?,
             VouchError::GrowthWindow
         );
         Ok(())

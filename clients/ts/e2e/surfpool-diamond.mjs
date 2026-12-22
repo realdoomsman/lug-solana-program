@@ -114,6 +114,7 @@ async function main() {
         tokenProgram: mintOwner,
         associatedTokenProgram: ATA_PROGRAM,
         systemProgram: SystemProgram.programId,
+        limits: pda.limits(),
       })
       .instruction();
   };

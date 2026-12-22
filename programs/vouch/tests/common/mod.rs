@@ -43,6 +43,9 @@ pub fn pda(seeds: &[&[u8]]) -> Pubkey {
 pub fn config_pda() -> Pubkey {
     pda(&[SEED_CONFIG])
 }
+pub fn limits_pda() -> Pubkey {
+    pda(&[SEED_LIMITS])
+}
 pub fn pool_pda() -> Pubkey {
     pda(&[SEED_POOL])
 }
@@ -280,6 +283,42 @@ impl Env {
             &vouch::instruction::SetParams { args: a }.data(),
             vouch::accounts::SetParams { admin: *signer, config: config_pda(), pool: pool_pda() }.to_account_metas(None),
         )
+    }
+
+    /// `set_limits` signed by `signer` as admin; the admin pays the first call's rent.
+    pub fn ix_set_limits(&self, a: vouch::LimitsArgs, signer: &Pubkey) -> Instruction {
+        Instruction::new_with_bytes(
+            vouch::ID,
+            &vouch::instruction::SetLimits { args: a }.data(),
+            vouch::accounts::SetLimits {
+                payer: *signer,
+                admin: *signer,
+                config: config_pda(),
+                limits: limits_pda(),
+                system_program: system_program::ID,
+            }
+            .to_account_metas(None),
+        )
+    }
+
+    /// The launch limits as `set_limits` arguments.
+    pub fn default_limits() -> vouch::LimitsArgs {
+        let d = vouch::state::Limits::DEFAULT;
+        vouch::LimitsArgs {
+            token_cap_equity_bps: d.token_cap_equity_bps,
+            per_loan_cap_bps: d.per_loan_cap_bps,
+            growth_window_bps: d.growth_window_bps,
+            cap_start_r_bps: d.cap_start_r_bps,
+            cap_max_r_bps: d.cap_max_r_bps,
+            insurance_book_min_bps: d.insurance_book_min_bps,
+            young_gate_s: d.young_gate_s,
+        }
+    }
+
+    pub fn set_limits(&mut self, a: vouch::LimitsArgs) {
+        let ix = self.ix_set_limits(a, &self.admin.pubkey());
+        let admin = self.admin.insecure_clone();
+        self.ok(&[ix], &admin, &[]);
     }
 
     pub fn open_outside_lp(&mut self) {

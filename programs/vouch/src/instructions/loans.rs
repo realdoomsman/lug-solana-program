@@ -285,6 +285,10 @@ pub struct OpenLoan<'info> {
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    /// CHECK: the Limits PDA (may not exist yet: launch defaults, `Limits::load`). Last, so clients
+    /// built for the earlier layout only append it.
+    #[account(seeds = [SEED_LIMITS], bump)]
+    pub limits: UncheckedAccount<'info>,
 }
 
 pub fn handle_open_loan(ctx: Context<OpenLoan>, args: OpenArgs) -> Result<()> {
@@ -372,28 +376,34 @@ pub fn handle_open_loan(ctx: Context<OpenLoan>, args: OpenArgs) -> Result<()> {
         collateral_within_manip_cap(DiamondMarket::flex_part(c_new_tot, d_coll), px.p_mid, tier_params(market.tier).ltv0_bps, manip)?,
         VouchError::ManipulationCap
     );
-    let (shared_cap, _base) = market.effective_debt_cap(px.snap.r_real, n.ts, backing, pool.total_assets(), u64::MAX)?;
+    let limits = Limits::load(&a.limits)?;
+    let (shared_cap, _base) = market.effective_debt_cap(&limits, px.snap.r_real, n.ts, backing, pool.total_assets(), u64::MAX)?;
     let cap = shared_cap.min(manip);
     let p = args.principal;
     require!(add(market.total_debt, p)? <= shared_cap, VouchError::DebtCap);
     require!(add(DiamondMarket::flex_part(market.total_debt, d_debt), p)? <= cap, VouchError::DebtCap);
-    require!(p <= bps_floor(cap, PER_LOAN_CAP_BPS)? && p <= cfg.max_loan, VouchError::LoanCap);
-    require!(p <= bps_floor(cap, market.per_wallet_cap_bps as u64)?, VouchError::WalletCap);
-    // young coin (< 7 d since graduation at open): young debt after this loan must fit in the
-    // spendable FreshBudget, so young-coin losses never reach insurance or LP equity; an
-    // exhausted budget blocks new young-coin loans only
+    // one loan per wallet per coin (LoanLock), so this is also the per-wallet share
+    require!(p <= bps_floor(cap, limits.per_loan_cap_bps as u64)? && p <= cfg.max_loan, VouchError::LoanCap);
+    // young coin (< 7 d since graduation at open): its write-offs hit the FreshBudget first.
+    // While the coin is inside the admin's young gate, young debt after this loan must fit in
+    // the spendable FreshBudget, so young-coin losses never reach insurance or LP equity; an
+    // exhausted budget blocks new gated loans only
     let young = market.young_at(n.ts);
-    if young {
-        require!(pool.young_fits(p, spendable(&a.fresh_budget)?)?, VouchError::FreshBudget);
+    let fresh = spendable(&a.fresh_budget)?;
+    if limits.young_gated(market, n.ts) {
+        require!(pool.young_fits(p, fresh)?, VouchError::FreshBudget);
     }
     let book_after = pool.total_principal + p as u128;
     let ins_bal = spendable(&a.insurance)? as u128;
-    // insurance ≥ INSURANCE_BOOK_MIN_BPS of the book it backs (the loans FreshBudget does not)
+    // insurance ≥ Limits.insurance_book_min_bps of the book it backs: all but the young debt the
+    // FreshBudget covers. Under the full gate a young open has passed `young_fits`, so that is all
+    // young debt; once young debt exceeds the budget (a narrowed gate, write-offs) the rest is
+    // insured, whatever the gate is now (R10-L1)
     let young_after = pool.young_debt as u128 + if young { p as u128 } else { 0 };
-    let insured_after = book_after.saturating_sub(young_after);
+    let insured_after = book_after.saturating_sub(young_after.min(fresh as u128));
     let book_cap = (cfg.max_book as u128).min(pool.tranches[JUNIOR].assets * BOOK_JUNIOR_MULT);
     require!(
-        book_after <= book_cap && insured_after * INSURANCE_BOOK_MIN_BPS as u128 <= ins_bal * BPS as u128,
+        book_after <= book_cap && insured_after * limits.insurance_book_min_bps as u128 <= ins_bal * BPS as u128,
         VouchError::BookCap
     );
     // liquidity: queued withdrawals first (§5.4), utilization ≤ 85% after (§5.2)
@@ -458,7 +468,7 @@ pub fn handle_open_loan(ctx: Context<OpenLoan>, args: OpenArgs) -> Result<()> {
     market.total_debt = add(market.total_debt, p)?;
     market.total_collateral = c_new_tot;
     market.debt_cap = cap;
-    market.bump_growth_window(n.ts, p, cap)?;
+    market.bump_growth_window(n.ts, p, cap, limits.growth_window_bps)?;
     market.open_loans += 1;
     market.note_exposure(n.ts);
 
@@ -780,11 +790,17 @@ pub struct ExtendLoan<'info> {
     /// FreshBudget (young-coin loans): read for the young-debt gate (R9-L2)
     #[account(seeds = [SEED_FRESH_BUDGET, pool.key().as_ref()], bump = pool.fresh_bump)]
     pub fresh_budget: SystemAccount<'info>,
+    /// CHECK: the Limits PDA (may not exist yet: launch defaults, `Limits::load`). Last, so clients
+    /// built for the earlier layout only append it.
+    #[account(seeds = [SEED_LIMITS], bump)]
+    pub limits: UncheckedAccount<'info>,
 }
 
 /// Re-underwritten extension (fixes M-01): LTV ≤ LTV0 at P_orig, new rate at
-/// the current utilization, no fee, not later than 12 h into grace. A young-coin loan's
-/// capitalised interest must still fit in FreshBudget (R9-L2); repaying is always open.
+/// the current utilization, no fee, not later than 12 h into grace. A gated young-coin loan's
+/// capitalised interest may not push the young book past the FreshBudget (R9-L2); once other
+/// young debt already exceeds it (a narrowed gate, write-offs), extending is not refused for that
+/// (R10-L1: the excess is insured at the next open). Repaying is always open.
 pub fn handle_extend_loan(ctx: Context<ExtendLoan>, term_days: u16) -> Result<()> {
     let n = now()?;
     let a = ctx.accounts;
@@ -801,12 +817,14 @@ pub fn handle_extend_loan(ctx: Context<ExtendLoan>, term_days: u16) -> Result<()
     let c_flex = DiamondMarket::flex_part(c_tot, diamond_totals(&a.diamond, &a.px.market.key()).1);
     let oc = origination_check(&a.px.market, &px, &prices, c_tot, c_flex, n.ts)?;
     // capitalise interest (re-anchor), then reprice
+    let young_before = a.pool.young_debt;
     apply_payment(&mut a.pool, &mut a.px.market, &mut a.loan, 0, n.ts)?;
     let debt = a.loan.principal;
     let max = max_principal(oc.ltv_eff_bps, a.loan.collateral, oc.p_orig)?;
     require!(debt <= max, VouchError::BorrowLimit);
-    if a.px.market.young_at(a.loan.opened_at) {
-        require!(a.pool.young_debt <= spendable(&a.fresh_budget)?, VouchError::FreshBudget);
+    if Limits::load(&a.limits)?.young_gated(&a.px.market, a.loan.opened_at) {
+        let fresh = spendable(&a.fresh_budget)?;
+        require!(a.pool.young_debt <= fresh || young_before > fresh, VouchError::FreshBudget);
     }
     let pool = &mut a.pool;
     let u = pool.utilization_bps(pool.total_principal, pool.idle_lamports);

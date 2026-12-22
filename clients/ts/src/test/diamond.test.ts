@@ -72,9 +72,11 @@ test("builds unsigned open_diamond and sell_diamond_slice", async () => {
       tokenProgram: m.mintOwner,
       associatedTokenProgram: ATA_PROGRAM,
       systemProgram: SystemProgram.programId,
+      limits: pda.limits(),
     })
     .instruction();
-  assert.equal(open.keys.length, 27);
+  assert.equal(open.keys.length, 28);
+  assert.ok(open.keys[27].pubkey.equals(pda.limits()), "limits is the last account");
   const buyback = Keypair.generate().publicKey;
   const slice = await program.methods
     .sellDiamondSlice(new BN(0))

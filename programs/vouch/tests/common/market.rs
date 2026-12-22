@@ -469,6 +469,7 @@ impl Env {
                 token_program: fx.mint_owner,
                 associated_token_program: ATA_PROGRAM,
                 system_program: system_program::ID,
+                limits: limits_pda(),
             }
             .to_account_metas(None),
         )
@@ -595,6 +596,7 @@ impl Env {
                 loan: *loan,
                 diamond: diamond_pda(&market_pda(&fx.mint)),
                 fresh_budget: fresh_budget_pda(),
+                limits: limits_pda(),
             }
                 .to_account_metas(None),
         )

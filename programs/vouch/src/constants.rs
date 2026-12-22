@@ -26,6 +26,7 @@ pub const SEED_DIAMOND_BOOK: &[u8] = b"diamond_book";
 pub const SEED_DIAMOND: &[u8] = b"diamond";
 pub const SEED_DLOAN: &[u8] = b"dloan";
 pub const SEED_FRESH_BUDGET: &[u8] = b"fresh_budget";
+pub const SEED_LIMITS: &[u8] = b"limits";
 
 // ---------------------------------------------------------------- external IDs (§6.1, VALIDATED)
 pub const PUMP: Pubkey = pubkey!("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
@@ -93,9 +94,6 @@ pub struct TierParams {
     pub lt_full_bps: u16,
     pub base_apr_bps: u32,
     pub terms: &'static [u16],
-    /// per-token debt cap as bps of R: start and max (§3.7)
-    pub cap_start_r_bps: u64,
-    pub cap_max_r_bps: u64,
 }
 pub const TIER_ID: u8 = 0;
 pub const TIER: TierParams = TierParams {
@@ -105,11 +103,6 @@ pub const TIER: TierParams = TierParams {
     lt_full_bps: 9_000,
     base_apr_bps: 3_600,
     terms: &[1, 3, 7, 14, 30],
-    // the shared §3.7 cap (Flex + Diamond). Flex debt is bound tighter by the manipulation
-    // cap k·f_a·R_locked (default k 0.76 ≈ 0.19%·R, HIGH-LTV.md §1), so this only binds
-    // Diamond, which is off at launch
-    cap_start_r_bps: 50,
-    cap_max_r_bps: 200,
 };
 pub fn tier_params(_tier: u8) -> &'static TierParams {
     &TIER
@@ -229,13 +222,62 @@ pub const GRACE_RATE_MULT_BPS: u64 = 15_000;
 pub const EXTEND_GRACE_LIMIT_S: i64 = 12 * HOUR;
 pub const RELAYER_REIMB_MAX: u64 = 10_000_000;
 pub const COLLATERAL_CAP_T_BPS: u64 = 1_000;
+/// Recorded in `Market.per_wallet_cap_bps` at listing. Not enforced: a wallet holds one loan
+/// per coin (LoanLock), so the per-wallet share is `Limits.per_loan_cap_bps`.
 pub const PER_WALLET_CAP_BPS: u16 = 2_500;
-pub const PER_LOAN_CAP_BPS: u64 = 2_500;
-pub const GROWTH_WINDOW_BPS: u64 = 2_500;
+// Size limits of new borrows (`state::Limits`, set by the admin through `set_limits`). The
+// DEFAULT_* values are the launch constants and apply until the Limits PDA exists; MIN/MAX
+// are the hard bounds `set_limits` enforces (RiskDesk 2026-12-21; owner decision 2026-12-21:
+// one coin and one loan may take up to the whole pool, the depth term r_cap·R_real and the
+// manipulation cap k·f_a·R_locked always bound them, ops/mainnet/upgrades/limits/RUNBOOK.md).
+/// One loan ≤ this share of the coin's cap.
+pub const DEFAULT_PER_LOAN_CAP_BPS: u16 = 2_500;
+pub const MIN_PER_LOAN_CAP_BPS: u16 = 1_000;
+pub const MAX_PER_LOAN_CAP_BPS: u16 = 10_000;
+/// New debt per coin per hourly window ≤ this share of the coin's cap (anti-pump latency). The
+/// window tumbles (it restarts with the first borrow ≥ 1 h after it opened), so a burst across a
+/// window edge can reach 2× this share within seconds: at the 50% maximum the whole cap. A single
+/// loan is new debt in one window, so it never exceeds this share (R10-I1).
+pub const DEFAULT_GROWTH_WINDOW_BPS: u16 = 2_500;
+pub const MIN_GROWTH_WINDOW_BPS: u16 = 1_000;
+pub const MAX_GROWTH_WINDOW_BPS: u16 = 5_000;
 /// Per-coin debt ≤ 7.5% of pool equity (ops/lug/HIGH-LTV.md §5.5: with insurance ≥ 45% of an
 /// 85%-utilised book, a total loss on one coin is ≈ 16% of insurance; 0.997 of months stay
-/// within insurance at tier B's loss rate).
-#[cfg(not(feature = "devnet-gates"))] pub const TOKEN_CAP_EQUITY_BPS: u64 = 750;
+/// within insurance at tier B's loss rate). Up to 100% by owner decision: one coin gapping
+/// −80% at max LTV loses ≈ 0.71 × its debt (RiskDesk), an accepted concentration risk.
+#[cfg(not(feature = "devnet-gates"))] pub const DEFAULT_TOKEN_CAP_EQUITY_BPS: u16 = 750;
+pub const MIN_TOKEN_CAP_EQUITY_BPS: u16 = 100;
+pub const MAX_TOKEN_CAP_EQUITY_BPS: u16 = 10_000;
+/// The shared §3.7 R-scaled coin cap (Flex + Diamond): starts at this share of R_real,
+/// doubles every CAP_DOUBLING_S up to the max. Flex debt is also bound by the manipulation
+/// cap k·f_a·R_locked (default k 0.76 ≈ 0.19%·R, HIGH-LTV.md §1).
+pub const DEFAULT_CAP_START_R_BPS: u16 = 50;
+pub const DEFAULT_CAP_MAX_R_BPS: u16 = 200;
+pub const MIN_CAP_START_R_BPS: u16 = 25;
+pub const MAX_CAP_START_R_BPS: u16 = 200;
+pub const MAX_CAP_MAX_R_BPS: u16 = 400;
+/// Insurance ≥ this share of the book it backs (every loan except young-coin loans, which
+/// FreshBudget backs): ops/lug/HIGH-LTV.md §4, the gross worst month of the ≥ 7 d book at 83%
+/// LTV with whole-position sales is 43%. Was book ≤ 10 × insurance.
+pub const DEFAULT_INSURANCE_BOOK_MIN_BPS: u16 = 4_500;
+/// 30%: below it insurance alone covers less than a simultaneous −51% gap across a max-LTV
+/// book (RiskDesk 2026-12-21); lower needs a program change.
+pub const MIN_INSURANCE_BOOK_MIN_BPS: u16 = 3_000;
+pub const MAX_INSURANCE_BOOK_MIN_BPS: u16 = 10_000;
+const _: () = assert!(
+    MIN_TOKEN_CAP_EQUITY_BPS <= DEFAULT_TOKEN_CAP_EQUITY_BPS && DEFAULT_TOKEN_CAP_EQUITY_BPS <= MAX_TOKEN_CAP_EQUITY_BPS
+);
+const _: () = assert!(MIN_PER_LOAN_CAP_BPS <= DEFAULT_PER_LOAN_CAP_BPS && DEFAULT_PER_LOAN_CAP_BPS <= MAX_PER_LOAN_CAP_BPS);
+const _: () = assert!(MIN_GROWTH_WINDOW_BPS <= DEFAULT_GROWTH_WINDOW_BPS && DEFAULT_GROWTH_WINDOW_BPS <= MAX_GROWTH_WINDOW_BPS);
+const _: () = assert!(
+    MIN_INSURANCE_BOOK_MIN_BPS <= DEFAULT_INSURANCE_BOOK_MIN_BPS && DEFAULT_INSURANCE_BOOK_MIN_BPS <= MAX_INSURANCE_BOOK_MIN_BPS
+);
+const _: () = assert!(
+    MIN_CAP_START_R_BPS <= DEFAULT_CAP_START_R_BPS
+        && DEFAULT_CAP_START_R_BPS <= MAX_CAP_START_R_BPS
+        && DEFAULT_CAP_START_R_BPS <= DEFAULT_CAP_MAX_R_BPS
+        && DEFAULT_CAP_MAX_R_BPS <= MAX_CAP_MAX_R_BPS
+);
 pub const CAP_DOUBLING_S: i64 = 7 * DAY;
 pub const MAX_RAISE_PER_DAY_MULT: u128 = 2;
 
@@ -287,10 +329,6 @@ pub const DEFAULT_JUNIOR_MIN_BPS: u16 = 2_000;
 pub const DEFAULT_JUNIOR_WEIGHT_BPS: u32 = 20_000;
 pub const INSURANCE_TARGET_DEBT_BPS: u64 = 1_000;
 pub const INSURANCE_TARGET_CAP_BPS: u64 = 9_500;
-/// Insurance ≥ this share of the book it backs (every loan except young-coin loans, which
-/// FreshBudget backs): ops/lug/HIGH-LTV.md §4, the gross worst month of the ≥ 7 d book at 83%
-/// LTV with whole-position sales is 43%. Was book ≤ 10 × insurance.
-pub const INSURANCE_BOOK_MIN_BPS: u16 = 4_500;
 pub const BOOK_JUNIOR_MULT: u128 = 5;
 pub const LP_PAUSE_MAX_S: i64 = 24 * HOUR;
 pub const LIQ_PAUSE_MAX_S: i64 = 6 * HOUR;
@@ -384,11 +422,11 @@ mod tests {
 // The build only compiles with the devnet/dev program ID (guard in lib.rs).
 #[cfg(feature = "devnet-gates")]
 pub const MIN_R_LAMPORTS: u64 = 20 * LAMPORTS_PER_SOL;
-/// Per-coin cap as a share of pool equity: 30% on devnet (mainnet 2%), so the ~1.5 SOL staging
-/// pool (1 SOL senior + 0.5 SOL junior) gives a ≈ 0.45 SOL coin cap and a 0.1 SOL loan fits the
-/// 25% per-loan share. The book still needs insurance (book ≤ 10 × insurance).
+/// Default per-coin cap as a share of pool equity: 30% on devnet (mainnet 7.5%), so the ~1.5 SOL
+/// staging pool (1 SOL senior + 0.5 SOL junior) gives a ≈ 0.45 SOL coin cap and a 0.1 SOL loan
+/// fits the 25% per-loan share. The book still needs insurance (book ≤ 10 × insurance).
 #[cfg(feature = "devnet-gates")]
-pub const TOKEN_CAP_EQUITY_BPS: u64 = 3_000;
+pub const DEFAULT_TOKEN_CAP_EQUITY_BPS: u16 = 3_000;
 /// Multiplier on the manipulation cap k·f_a·R (open-time cap and sale-time window alike;
 /// `risk::manipulation_cap`, `risk::sale_window_limit`); the k and LTV formulas are
 /// unchanged. 1 on mainnet. Devnet 10: at R = 100 SOL, k = 0.35 and f_a ≈ 25 bps the Flex

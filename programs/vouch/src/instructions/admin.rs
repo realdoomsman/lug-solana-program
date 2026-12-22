@@ -1,5 +1,6 @@
-//! initialize, set_roles, set_params, set_pause, collect_treasury, enter_wind_down (§6.2, §6.5),
-//! and the young-coin FreshBudget: fund, set_fresh_sweep, sweep_to_fresh, withdraw_fresh.
+//! initialize, set_roles, set_params, set_limits, set_pause, collect_treasury, enter_wind_down
+//! (§6.2, §6.5), and the young-coin FreshBudget: fund, set_fresh_sweep, sweep_to_fresh,
+//! withdraw_fresh.
 use crate::constants::*;
 use crate::cpi::sol_transfer;
 use crate::error::VouchError;
@@ -212,6 +213,60 @@ pub fn handle_set_params(ctx: Context<SetParams>, a: ParamsArgs) -> Result<()> {
         max_loan: a.max_loan,
         max_book: a.max_book,
         outside_lp_enabled: a.outside_lp_enabled
+    });
+    Ok(())
+}
+
+#[derive(AnchorSerialize, AnchorDeserialize, Clone)]
+pub struct LimitsArgs {
+    pub token_cap_equity_bps: u16,
+    pub per_loan_cap_bps: u16,
+    pub growth_window_bps: u16,
+    pub cap_start_r_bps: u16,
+    pub cap_max_r_bps: u16,
+    pub insurance_book_min_bps: u16,
+    pub young_gate_s: u32,
+}
+
+#[derive(Accounts)]
+pub struct SetLimits<'info> {
+    /// rent for the Limits PDA on the first call (the admin vault itself is fine)
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub admin: Signer<'info>,
+    #[account(seeds = [SEED_CONFIG], bump = config.bump, has_one = admin @ VouchError::Unauthorized)]
+    pub config: Box<Account<'info, Config>>,
+    #[account(init_if_needed, payer = payer, space = LIMITS_LEN, seeds = [SEED_LIMITS], bump)]
+    pub limits: Box<Account<'info, Limits>>,
+    pub system_program: Program<'info, System>,
+}
+
+/// Admin (Squads): the size limits of new borrows, within the hard bounds (`Limits::validate`).
+/// The first call creates the Limits PDA; until then open_loan/open_diamond use the launch
+/// defaults. Open loans are unaffected: the limits gate new debt only.
+pub fn handle_set_limits(ctx: Context<SetLimits>, a: LimitsArgs) -> Result<()> {
+    let n = now()?;
+    let l = &mut ctx.accounts.limits;
+    l.version = Limits::VERSION;
+    l.token_cap_equity_bps = a.token_cap_equity_bps;
+    l.per_loan_cap_bps = a.per_loan_cap_bps;
+    l.growth_window_bps = a.growth_window_bps;
+    l.cap_start_r_bps = a.cap_start_r_bps;
+    l.cap_max_r_bps = a.cap_max_r_bps;
+    l.insurance_book_min_bps = a.insurance_book_min_bps;
+    l.young_gate_s = a.young_gate_s;
+    l.bump = ctx.bumps.limits;
+    l.validate()?;
+    emit!(LimitsSet {
+        slot: n.slot,
+        ts: n.ts,
+        token_cap_equity_bps: a.token_cap_equity_bps,
+        per_loan_cap_bps: a.per_loan_cap_bps,
+        growth_window_bps: a.growth_window_bps,
+        cap_start_r_bps: a.cap_start_r_bps,
+        cap_max_r_bps: a.cap_max_r_bps,
+        insurance_book_min_bps: a.insurance_book_min_bps,
+        young_gate_s: a.young_gate_s
     });
     Ok(())
 }

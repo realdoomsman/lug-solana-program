@@ -8,7 +8,10 @@
 #       deploy; move this to the deployed commit once there is one)
 # Run inside WSL from any copy of program/ (TOOLCHAIN.md). The old build needs git history:
 # VOUCH_GIT names a checkout with a .git directory (default: this copy if it has one,
-# else /mnt/c/tech/lend-lab/program). Usage: bash scripts/build-test-fixtures.sh [fakes|old|all]
+# else /mnt/c/tech/lend-lab/program).
+#   - the mainnet release binary for test_upgrade.rs's Limits leg: copied from MAINNET_SO
+#       (default: the bda5988 rollback artifact) -> fixtures/vouch_bda5988.so, SHA-256 checked
+# Usage: bash scripts/build-test-fixtures.sh [fakes|old|mainnet|all]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
@@ -50,6 +53,14 @@ if [ "$WHAT" = old ] || [ "$WHAT" = all ]; then
   if [ ! -d "$BUILD/target" ] && [ -d "$ROOT/target" ]; then cp -r "$ROOT/target" "$BUILD/"; fi
   (cd "$BUILD" && anchor build --no-idl)
   cp "$BUILD/target/deploy/vouch.so" "$FIX/vouch_$OLD_COMMIT.so"
+fi
+
+if [ "$WHAT" = mainnet ] || [ "$WHAT" = all ]; then
+  SRC_SO=${MAINNET_SO:-/mnt/c/tech/lend-lab/ops/mainnet/rollback/bda5988/vouch.so}
+  WANT=18031ce5a1e63091bdc7fd5fb7b77500b4dd88b4184cbb5d31152b459a617634
+  GOT=$(sha256sum "$SRC_SO" | cut -d' ' -f1)
+  [ "$GOT" = "$WANT" ] || { echo "mainnet fixture: $SRC_SO has sha256 $GOT, want $WANT" >&2; exit 3; }
+  cp "$SRC_SO" "$FIX/vouch_bda5988.so"
 fi
 
 ls -la "$FIX"

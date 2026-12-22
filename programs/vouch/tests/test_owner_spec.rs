@@ -241,7 +241,7 @@ fn insurance_backs_at_least_45_percent_of_the_insured_book() {
         let c = env.tokens_for_value(&fx, 3 * SOL);
         env.fund_tokens(&fx, &b, c);
         let ix = env.ix_open(&fx, &b.pubkey(), &b.pubkey(), 0, c, 2 * SOL, 7);
-        if opened + 2 * SOL <= 2 * SOL * BPS / INSURANCE_BOOK_MIN_BPS as u64 {
+        if opened + 2 * SOL <= 2 * SOL * BPS / DEFAULT_INSURANCE_BOOK_MIN_BPS as u64 {
             env.ok(&[ix], &b, &[]);
             opened += 2 * SOL;
         } else {

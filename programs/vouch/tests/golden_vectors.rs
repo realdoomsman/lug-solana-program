@@ -357,7 +357,7 @@ fn golden_vectors() {
         let rr = r.range(150_000_000_000, 20_000_000_000_000);
         let equity = r.range(1_000_000_000, 100_000_000_000_000) as u128;
         let manip = if r.range(0, 2) == 0 { u64::MAX } else { r.range(100_000_000, 20_000_000_000) };
-        let (cap, base) = mk.effective_debt_cap(rr, mk.listed_at + age, backing, equity, manip).unwrap();
+        let (cap, base) = mk.effective_debt_cap(&vouch::state::Limits::DEFAULT, rr, mk.listed_at + age, backing, equity, manip).unwrap();
         debt_cap.push(json!({"base_debt_cap": s(mk.base_debt_cap), "age_s": age, "fee_routed": mk.fee_routed, "backing": s(backing),
             "r": s(rr), "equity": s(equity), "manip": s(manip), "cap": s(cap), "base": s(base)}));
     }

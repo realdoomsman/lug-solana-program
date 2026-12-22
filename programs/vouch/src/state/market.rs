@@ -1,6 +1,7 @@
 use crate::constants::*;
 use crate::error::VouchError;
 use crate::math::*;
+use crate::state::Limits;
 use anchor_lang::prelude::*;
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace, Debug)]
@@ -83,18 +84,23 @@ pub const MARKET_LEN: usize = 8 + Market::INIT_SPACE;
 pub const MARKET_V1_LEN: usize = MARKET_LEN - 2;
 
 impl Market {
-    /// Effective per-token debt cap (§3.7): min(admin base cap, R-scaled tier
-    /// cap that doubles weekly), boosted ≤2× by swept backing when fees are
-    /// routed, never above 2% of pool equity nor the manipulation cap
-    /// k·f_a·R_real (docs/oracle-attack.md).
-    pub fn effective_debt_cap(&self, r_real: u64, now: i64, backing: u64, pool_equity: u128, manip_cap: u64) -> Result<(u64, u64)> {
-        let t = tier_params(self.tier);
+    /// Effective per-token debt cap (§3.7): min(admin base cap, R-scaled cap that doubles
+    /// weekly), boosted ≤2× by swept backing when fees are routed, never above the Limits
+    /// share of pool equity nor the manipulation cap k·f_a·R_real (docs/oracle-attack.md).
+    pub fn effective_debt_cap(
+        &self,
+        limits: &Limits,
+        r_real: u64,
+        now: i64,
+        backing: u64,
+        pool_equity: u128,
+        manip_cap: u64,
+    ) -> Result<(u64, u64)> {
         let weeks = ((now - self.listed_at).max(0) / CAP_DOUBLING_S) as u32;
-        let r_bps = t
-            .cap_start_r_bps
+        let r_bps = (limits.cap_start_r_bps as u64)
             .checked_shl(weeks.min(16))
             .unwrap_or(u64::MAX)
-            .min(t.cap_max_r_bps);
+            .min(limits.cap_max_r_bps as u64);
         let r_cap = bps_floor(r_real, r_bps)?;
         let base = self.base_debt_cap.min(r_cap);
         let boosted = if self.fee_routed {
@@ -102,7 +108,7 @@ impl Market {
         } else {
             base
         };
-        let eq_cap = to_u64(pool_equity * TOKEN_CAP_EQUITY_BPS as u128 / BPS as u128).unwrap_or(u64::MAX);
+        let eq_cap = to_u64(pool_equity * limits.token_cap_equity_bps as u128 / BPS as u128).unwrap_or(u64::MAX);
         Ok((boosted.min(eq_cap).min(manip_cap), base))
     }
 
@@ -117,15 +123,15 @@ impl Market {
         days <= self.max_term_days && tier_params(self.tier).terms.contains(&days)
     }
 
-    /// Roll the hourly growth window and add `debt`.
-    pub fn bump_growth_window(&mut self, now: i64, debt: u64, cap: u64) -> Result<()> {
+    /// Roll the hourly growth window and add `debt`; the window holds ≤ `window_bps` of `cap`.
+    pub fn bump_growth_window(&mut self, now: i64, debt: u64, cap: u64, window_bps: u16) -> Result<()> {
         if now - self.window_start_ts >= HOUR {
             self.window_start_ts = now;
             self.window_new_debt = 0;
         }
         self.window_new_debt = add(self.window_new_debt, debt)?;
         require!(
-            self.window_new_debt <= bps_floor(cap, GROWTH_WINDOW_BPS)?,
+            self.window_new_debt <= bps_floor(cap, window_bps as u64)?,
             VouchError::GrowthWindow
         );
         Ok(())
@@ -184,5 +190,26 @@ mod tests {
         assert_eq!(d.len(), MARKET_LEN);
         assert_eq!((d[MARKET_V1_LEN - 1], d[MARKET_V1_LEN], d[MARKET_V1_LEN + 1]), (0x11, 0xAB, 0xCD));
         assert_eq!(d[8..40], m.mint.to_bytes(), "mint is the first field");
+    }
+
+    #[test]
+    fn effective_cap_reads_the_limits() {
+        let mut m = Market::try_deserialize_unchecked(&mut &vec![0u8; MARKET_LEN][..]).unwrap();
+        m.base_debt_cap = u64::MAX;
+        m.listed_at = 0;
+        let r = 10_000 * LAMPORTS_PER_SOL;
+        let equity = 1_000 * LAMPORTS_PER_SOL as u128;
+        let d = Limits::DEFAULT;
+        // launch: min(0.5% of R = 50, 7.5% of equity = 75)
+        assert_eq!(m.effective_debt_cap(&d, r, 0, 0, equity, u64::MAX).unwrap().0, 50 * LAMPORTS_PER_SOL);
+        // R start 1% (100), equity share 100%: the depth term binds
+        let l = Limits { cap_start_r_bps: 100, token_cap_equity_bps: 10_000, ..d };
+        assert_eq!(m.effective_debt_cap(&l, r, 0, 0, equity, u64::MAX).unwrap().0, 100 * LAMPORTS_PER_SOL);
+        // doubling stops at the max (2% after a week, still 2% after three)
+        assert_eq!(m.effective_debt_cap(&l, r, 3 * CAP_DOUBLING_S, 0, equity, u64::MAX).unwrap().0, 200 * LAMPORTS_PER_SOL);
+        // the equity share and the manipulation cap still bind under it
+        let l = Limits { cap_start_r_bps: 100, token_cap_equity_bps: 500, ..d };
+        assert_eq!(m.effective_debt_cap(&l, r, 0, 0, equity, u64::MAX).unwrap().0, 50 * LAMPORTS_PER_SOL);
+        assert_eq!(m.effective_debt_cap(&l, r, 0, 0, equity, 7).unwrap().0, 7);
     }
 }

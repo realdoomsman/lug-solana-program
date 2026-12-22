@@ -83,6 +83,7 @@ function openIx(ctx, borrower, c, principal) {
       tokenProgram: mintOwner,
       associatedTokenProgram: ATA_PROGRAM,
       systemProgram: SystemProgram.programId,
+      limits: pda.limits(),
     })
     .instruction();
 }

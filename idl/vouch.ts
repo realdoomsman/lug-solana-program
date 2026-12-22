@@ -2562,6 +2562,27 @@ export type Vouch = {
               }
             ]
           }
+        },
+        {
+          "name": "limits",
+          "docs": [
+            "built for the earlier layout only append it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  105,
+                  109,
+                  105,
+                  116,
+                  115
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -4225,6 +4246,27 @@ export type Vouch = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "limits",
+          "docs": [
+            "built for the earlier layout only append it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  105,
+                  109,
+                  105,
+                  116,
+                  115
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -4666,6 +4708,27 @@ export type Vouch = {
         {
           "name": "systemProgram",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "limits",
+          "docs": [
+            "built for the earlier layout only append it."
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  105,
+                  109,
+                  105,
+                  116,
+                  115
+                ]
+              }
+            ]
+          }
         }
       ],
       "args": [
@@ -6773,6 +6836,87 @@ export type Vouch = {
         {
           "name": "bps",
           "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "setLimits",
+      "discriminator": [
+        207,
+        50,
+        250,
+        67,
+        211,
+        33,
+        70,
+        91
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "docs": [
+            "rent for the Limits PDA on the first call (the admin vault itself is fine)"
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "config"
+          ]
+        },
+        {
+          "name": "config",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  111,
+                  110,
+                  102,
+                  105,
+                  103
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "limits",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  108,
+                  105,
+                  109,
+                  105,
+                  116,
+                  115
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "args",
+          "type": {
+            "defined": {
+              "name": "limitsArgs"
+            }
+          }
         }
       ]
     },
@@ -9279,6 +9423,19 @@ export type Vouch = {
       ]
     },
     {
+      "name": "limits",
+      "discriminator": [
+        242,
+        54,
+        149,
+        118,
+        118,
+        25,
+        185,
+        129
+      ]
+    },
+    {
       "name": "loan",
       "discriminator": [
         20,
@@ -9720,6 +9877,19 @@ export type Vouch = {
         92,
         16,
         129
+      ]
+    },
+    {
+      "name": "limitsSet",
+      "discriminator": [
+        53,
+        198,
+        194,
+        145,
+        146,
+        149,
+        189,
+        127
       ]
     },
     {
@@ -12489,6 +12659,170 @@ export type Vouch = {
           {
             "name": "bump",
             "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limits",
+      "docs": [
+        "Admin-set size limits of new borrows (Limits PDA `[\"limits\"]`, created by the first",
+        "`set_limits`). They used to be program constants; the constants are now the defaults that",
+        "apply while the PDA does not exist (`Limits::DEFAULT`), so the upgrade itself changes no",
+        "limit. Each field is bounded on chain (`Limits::validate`)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "version",
+            "type": "u8"
+          },
+          {
+            "name": "tokenCapEquityBps",
+            "docs": [
+              "per-coin debt ≤ this share of pool capital (`Pool::total_assets`)"
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "perLoanCapBps",
+            "docs": [
+              "one loan (one wallet per coin: LoanLock) ≤ this share of the coin's cap"
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "growthWindowBps",
+            "docs": [
+              "new debt per coin per hour ≤ this share of the coin's cap"
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "capStartRBps",
+            "docs": [
+              "R-scaled coin cap: starts at this share of R_real at listing, doubles every",
+              "CAP_DOUBLING_S, up to `cap_max_r_bps`"
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "capMaxRBps",
+            "type": "u16"
+          },
+          {
+            "name": "insuranceBookMinBps",
+            "docs": [
+              "insurance ≥ this share of the book it backs (all loans but young-coin loans)"
+            ],
+            "type": "u16"
+          },
+          {
+            "name": "youngGateS",
+            "docs": [
+              "young-coin gate: a borrow on a coin younger than this since graduation must fit in the",
+              "spendable FreshBudget (open_loan, extend_loan). 0 = off. ≤ YOUNG_COIN_AGE_S: which",
+              "loans count as young (`Pool.young_debt`, FreshBudget-first write-offs) stays fixed by",
+              "that constant, so changing the gate never re-classifies a loan."
+            ],
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "reserved",
+            "docs": [
+              "zero; room for later fields without a realloc"
+            ],
+            "type": {
+              "array": [
+                "u8",
+                64
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "limitsArgs",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "tokenCapEquityBps",
+            "type": "u16"
+          },
+          {
+            "name": "perLoanCapBps",
+            "type": "u16"
+          },
+          {
+            "name": "growthWindowBps",
+            "type": "u16"
+          },
+          {
+            "name": "capStartRBps",
+            "type": "u16"
+          },
+          {
+            "name": "capMaxRBps",
+            "type": "u16"
+          },
+          {
+            "name": "insuranceBookMinBps",
+            "type": "u16"
+          },
+          {
+            "name": "youngGateS",
+            "type": "u32"
+          }
+        ]
+      }
+    },
+    {
+      "name": "limitsSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "slot",
+            "type": "u64"
+          },
+          {
+            "name": "ts",
+            "type": "i64"
+          },
+          {
+            "name": "tokenCapEquityBps",
+            "type": "u16"
+          },
+          {
+            "name": "perLoanCapBps",
+            "type": "u16"
+          },
+          {
+            "name": "growthWindowBps",
+            "type": "u16"
+          },
+          {
+            "name": "capStartRBps",
+            "type": "u16"
+          },
+          {
+            "name": "capMaxRBps",
+            "type": "u16"
+          },
+          {
+            "name": "insuranceBookMinBps",
+            "type": "u16"
+          },
+          {
+            "name": "youngGateS",
+            "type": "u32"
           }
         ]
       }

@@ -376,6 +376,10 @@ pub struct OpenDiamond<'info> {
     pub token_program: Interface<'info, TokenInterface>,
     pub associated_token_program: Program<'info, AssociatedToken>,
     pub system_program: Program<'info, System>,
+    /// CHECK: the Limits PDA (may not exist yet: launch defaults, `Limits::load`). Last, so clients
+    /// built for the earlier layout only append it.
+    #[account(seeds = [SEED_LIMITS], bump)]
+    pub limits: UncheckedAccount<'info>,
 }
 
 pub fn handle_open_diamond(ctx: Context<OpenDiamond>, args: DiamondOpenArgs) -> Result<()> {
@@ -448,10 +452,11 @@ pub fn handle_open_diamond(ctx: Context<OpenDiamond>, args: DiamondOpenArgs) -> 
     pool.accrue(n.ts)?;
     require!(px.lp_outstanding_bps <= MAX_LP_OUTSTANDING_BPS, VouchError::LpNotLocked);
     let backing = backing_balance(&a.backing);
-    let (cap, _base) = market.effective_debt_cap(px.snap.r_real, n.ts, backing, pool.total_assets(), u64::MAX)?;
+    let limits = Limits::load(&a.limits)?;
+    let (cap, _base) = market.effective_debt_cap(&limits, px.snap.r_real, n.ts, backing, pool.total_assets(), u64::MAX)?;
     require!(add(market.total_debt, p)? <= cap, VouchError::DebtCap);
-    require!(p <= bps_floor(cap, PER_LOAN_CAP_BPS)? && p <= cfg.max_loan, VouchError::LoanCap);
-    require!(p <= bps_floor(cap, market.per_wallet_cap_bps as u64)?, VouchError::WalletCap);
+    // one loan per wallet per coin (LoanLock), so this is also the per-wallet share
+    require!(p <= bps_floor(cap, limits.per_loan_cap_bps as u64)? && p <= cfg.max_loan, VouchError::LoanCap);
     require!(a.book.fits(p, pool.total_assets())?, VouchError::DiamondBookCap);
     let book_after = pool.total_principal + p as u128;
     let ins_bal = spendable(&a.insurance)? as u128;
@@ -461,9 +466,11 @@ pub fn handle_open_diamond(ctx: Context<OpenDiamond>, args: DiamondOpenArgs) -> 
         VouchError::DiamondBookCap
     );
     let book_cap = (cfg.max_book as u128).min(pool.tranches[JUNIOR].assets * BOOK_JUNIOR_MULT);
-    let insured_after = book_after.saturating_sub(pool.young_debt as u128);
+    // this instruction does not read the FreshBudget, so no young debt is taken as backed by it:
+    // the whole book counts (R10-L1; stricter than the release, Diamond is off)
+    let insured_after = book_after;
     require!(
-        book_after <= book_cap && insured_after * INSURANCE_BOOK_MIN_BPS as u128 <= ins_bal * BPS as u128,
+        book_after <= book_cap && insured_after * limits.insurance_book_min_bps as u128 <= ins_bal * BPS as u128,
         VouchError::BookCap
     );
     require!(p <= pool.free_liquidity()?, VouchError::QueuePriority);
@@ -503,7 +510,7 @@ pub fn handle_open_diamond(ctx: Context<OpenDiamond>, args: DiamondOpenArgs) -> 
     d.debt = add(d.debt, p)?;
     d.collateral = add(d.collateral, c)?;
     d.open_loans += 1;
-    d.bump_growth_window(n.ts, p, cap)?;
+    d.bump_growth_window(n.ts, p, cap, limits.growth_window_bps)?;
     let b = &mut a.book;
     b.principal = add(b.principal, p)?;
     b.loans_opened += 1;

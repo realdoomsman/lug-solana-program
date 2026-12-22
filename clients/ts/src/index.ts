@@ -50,6 +50,9 @@ const POOL = find([enc.encode("pool")]);
 
 export const pda = {
   config: () => find([enc.encode("config")]),
+  // admin-set borrow-size limits (set_limits); open_loan / open_diamond / extend_loan take it as
+  // their last account even before it exists (the program then applies the launch defaults)
+  limits: () => find([enc.encode("limits")]),
   pool: () => POOL,
   poolVault: (pool: PublicKey = POOL) => find([enc.encode("pool_vault"), pool.toBytes()]),
   insurance: (pool: PublicKey = POOL) => find([enc.encode("insurance"), pool.toBytes()]),

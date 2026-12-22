@@ -39,6 +39,9 @@ pub mod vouch {
     pub fn set_params(ctx: Context<SetParams>, args: ParamsArgs) -> Result<()> {
         instructions::admin::handle_set_params(ctx, args)
     }
+    pub fn set_limits(ctx: Context<SetLimits>, args: LimitsArgs) -> Result<()> {
+        instructions::admin::handle_set_limits(ctx, args)
+    }
     pub fn set_pause(ctx: Context<SetPause>, set: u16, clear: u16, rearm: bool) -> Result<()> {
         instructions::admin::handle_set_pause(ctx, set, clear, rearm)
     }

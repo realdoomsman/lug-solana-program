@@ -43,6 +43,19 @@ pub struct ParamsSet {
 }
 
 #[event]
+pub struct LimitsSet {
+    pub slot: u64,
+    pub ts: i64,
+    pub token_cap_equity_bps: u16,
+    pub per_loan_cap_bps: u16,
+    pub growth_window_bps: u16,
+    pub cap_start_r_bps: u16,
+    pub cap_max_r_bps: u16,
+    pub insurance_book_min_bps: u16,
+    pub young_gate_s: u32,
+}
+
+#[event]
 pub struct Paused {
     pub slot: u64,
     pub ts: i64,

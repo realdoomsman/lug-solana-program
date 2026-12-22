@@ -16,7 +16,10 @@ test("canonical PumpSwap pool derivation", () => {
 
 test("IDL carries every instruction", () => {
   assert.equal(IDL.address, VOUCH_PROGRAM_ID.toBase58());
-  assert.equal(IDL.instructions.length, 58); // 46 + 12 Diamond (SPEC §3.6)
+  // 65 in release bda5988 (46 + 12 Diamond + FreshBudget/migrations/remove_keeper), + set_limits
+  assert.equal(IDL.instructions.length, 66);
+  // the JSON carries snake_case names; the Anchor type spells them camelCase
+  assert.ok((IDL.instructions as { name: string }[]).some((i) => i.name === "set_limits"));
   const s = sellerAccounts(new PublicKey("9cRCn9rGT8V2imeM2BaKs13yhMEais3ruM3rPvTGpump"), TOKEN_2022);
   assert.ok(PublicKey.isOnCurve(s.seller.toBytes()) === false);
 });

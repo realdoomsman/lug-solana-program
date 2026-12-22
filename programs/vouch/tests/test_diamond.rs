@@ -169,7 +169,7 @@ fn diamond_is_off_by_default_l1_only_and_admin_raised() {
 #[test]
 fn listing_defaults_match_owner_spec() {
     assert_eq!(DEFAULT_MANIP_K_BPS, 7_600);
-    assert_eq!((TIER.cap_start_r_bps, TIER.cap_max_r_bps), (50, 200));
+    assert_eq!((DEFAULT_CAP_START_R_BPS, DEFAULT_CAP_MAX_R_BPS), (50, 200));
     for tier in [0u8, 1, 2] {
         let mut env = Env::new();
         env.initialize();
@@ -532,6 +532,29 @@ fn diamond_book_cap_is_a_share_of_pool_capital() {
     let ix = env.ix_open_diamond(&fx, &b2.pubkey(), 0, c2, PRINCIPAL, 7, u64::MAX);
     env.ok(&[ix], &b2, &[]);
     assert_eq!(env.dbook().principal, 2 * PRINCIPAL);
+}
+
+/// open_diamond reads the admin's Limits too: the per-loan share of the shared §3.7 cap.
+#[test]
+#[cfg_attr(feature = "devnet-gates", ignore = "pins mainnet cap values that devnet-gates scales")]
+fn diamond_follows_the_limits_per_loan_share() {
+    let mut env = Env::new();
+    let fx = market_with_diamond(&mut env);
+    let g = env.guardian.insecure_clone();
+    let ix = env.ix_tighten(&fx, &g.pubkey(), vouch::TightenArgs { base_debt_cap: Some(9 * SOL), ..Default::default() });
+    env.ok(&[ix], &g, &[]);
+    // 10% of the 9 SOL cap
+    let mut a = Env::default_limits();
+    a.per_loan_cap_bps = MIN_PER_LOAN_CAP_BPS;
+    env.set_limits(a);
+    env.next_slot();
+    let b = env.user(10);
+    let c = env.tokens_for_value(&fx, 12 * SOL);
+    env.fund_tokens(&fx, &b, c);
+    let ix = env.ix_open_diamond(&fx, &b.pubkey(), 0, c, SOL, 7, u64::MAX);
+    env.fails(&[ix], &b, &[], "LoanCap");
+    let ix = env.ix_open_diamond(&fx, &b.pubkey(), 0, c, 9 * SOL / 10, 7, u64::MAX);
+    env.ok(&[ix], &b, &[]);
 }
 
 /// SPEC §3.7: Flex and Diamond draw on the same Market totals, so together they never pass

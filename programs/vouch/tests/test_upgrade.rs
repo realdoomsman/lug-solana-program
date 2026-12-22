@@ -591,3 +591,149 @@ fn upgrade_from_the_frozen_layout_keeps_populated_state_working() {
     }
     assert_eq!(env.svm.get_account(&oracle).unwrap().data, o_now, "oracle untouched by the refused migrations");
 }
+
+// ===================================================================================== Limits
+/// The binary deployed on mainnet at `vouch::ID` (release bda5988,
+/// ops/mainnet/rollback/bda5988/ARTIFACT.md), copied into the gitignored fixtures by
+/// `scripts/build-test-fixtures.sh mainnet`, which checks its SHA-256 (18031ce5…7634).
+const MAINNET_SO: &str = "vouch_bda5988.so";
+const MAINNET_SO_LEN: usize = 1_672_360;
+
+/// The Limits upgrade over state written by the mainnet release: no account changes size or
+/// moves, the launch limits hold until `set_limits`, then a raised equity share opens a loan
+/// above the old per-coin cap, and repay, liquidation and the guardian pause keep working.
+#[test]
+#[cfg_attr(feature = "devnet-gates", ignore = "the mainnet binary has the mainnet gates")]
+fn upgrade_from_the_mainnet_release_adds_limits_without_migration() {
+    let so = fixture_so(MAINNET_SO);
+    assert_eq!(so.len(), MAINNET_SO_LEN, "{MAINNET_SO} is not the mainnet release binary");
+    let mut env = Env::new();
+    env.svm.add_program(vouch::ID, &so).unwrap();
+    let admin = env.admin.insecure_clone();
+    set_upgrade_authority(&mut env, &admin.pubkey());
+    env.next_slot();
+
+    // populate on the mainnet binary: 100 SOL of LP capital, so the 7.5% equity share (7.5 SOL)
+    // binds below k·f_a·R (≈ 9.5 SOL at the k ceiling)
+    env.initialize();
+    env.open_outside_lp();
+    let fx = env.load_pump();
+    let lp = env.user(200);
+    for (t, amt) in [(0u8, 60 * SOL), (1, 40 * SOL)] {
+        let ix = env.ix_deposit(&lp.pubkey(), t, amt);
+        env.ok(&[ix], &lp, &[]);
+    }
+    let ins = insurance_pda();
+    let mut acc = env.svm.get_account(&ins).unwrap();
+    acc.lamports += 100 * SOL;
+    env.set(ins, acc);
+    env.create_seller_accounts(&fx);
+    let ix = env.ix_list_market(&fx, env.list_args(2));
+    env.ok(&[ix], &admin, &[]);
+    env.set_manip_k(&fx, MAX_MANIP_K_BPS);
+    env.warp(72 * HOUR);
+    env.crank(&fx);
+    env.crank_for(&fx, 35 * 60);
+    let fx = &fx;
+    let market = market_pda(&fx.mint);
+    // two loans at the old per-loan ceiling (25% of 7.5 SOL), an hour apart (growth window);
+    // the ix carries `limits` last, which the mainnet program ignores
+    let mut loans = vec![];
+    for _ in 0..2 {
+        env.warp(20);
+        env.crank(fx);
+        env.next_slot();
+        let b = env.user(10);
+        // the market's Flex collateral stays under k·f_a·R/LTV0 (≈ 11.5 SOL of spot value)
+        let c = env.tokens_for_value(fx, 3 * SOL);
+        env.fund_tokens(fx, &b, c);
+        let ix = env.ix_open(fx, &b.pubkey(), &b.pubkey(), 0, c, 3 * SOL / 2, 7);
+        env.ok(&[ix], &b, &[]);
+        loans.push((b.insecure_clone(), loan_pda(&b.pubkey(), &fx.mint, 0)));
+        env.warp(HOUR);
+    }
+    let old_cap = env.market(fx).debt_cap;
+    let equity = env.pool().total_assets();
+    assert_eq!(old_cap, (equity * 750 / BPS as u128) as u64, "the equity share binds on the mainnet binary");
+    let keys = [config_pda(), pool_pda(), market, oracle_pda(&market), loans[0].1, loans[1].1, vault_pda(), insurance_pda(), treasury_pda()];
+    let lens: Vec<usize> = keys.iter().map(|k| env.svm.get_account(k).unwrap().data.len()).collect();
+    let before = snap(&env, &keys);
+
+    loader_upgrade(&mut env, program_so());
+    before.assert_unchanged(&env, &admin.pubkey(), u64::MAX, "upgrade");
+    // same layouts: nothing to migrate, every account reads with the new types
+    assert_eq!(lens, keys.iter().map(|k| env.svm.get_account(k).unwrap().data.len()).collect::<Vec<_>>());
+    assert_eq!(env.svm.get_account(&pool_pda()).unwrap().data.len(), POOL_LEN);
+    assert_eq!(env.svm.get_account(&market).unwrap().data.len(), vouch::state::MARKET_LEN);
+    let cfg: vouch::Config = env.account(&config_pda());
+    assert_eq!(cfg.admin, admin.pubkey());
+    let _: vouch::Pool = env.account(&pool_pda());
+    let _: vouch::Market = env.account(&market);
+    for (_, l) in &loans {
+        assert_eq!(env.loan(l).principal, 3 * SOL / 2);
+    }
+    assert!(!env.exists(&limits_pda()));
+
+    // the launch limits until set_limits: 2 SOL is above the old per-loan share
+    let k = env.keeper.insecure_clone();
+    env.crank(fx);
+    env.next_slot();
+    let nb = env.user(10);
+    let cn = env.tokens_for_value(fx, 3 * SOL);
+    env.fund_tokens(fx, &nb, cn);
+    let ix = env.ix_open(fx, &nb.pubkey(), &nb.pubkey(), 0, cn, 2 * SOL, 7);
+    env.fails(&[ix], &nb, &[], "LoanCap");
+    // an un-updated client (no `limits` account) is refused
+    let mut ix = env.ix_open(fx, &nb.pubkey(), &nb.pubkey(), 0, cn, SOL, 7);
+    ix.accounts.pop();
+    env.fails(&[ix], &nb, &[], "AccountNotEnoughKeys");
+    // guardian pause and unpause of borrows
+    let g = env.guardian.insecure_clone();
+    let ix = env.ix_set_pause(&g.pubkey(), PAUSE_BORROW, 0, false);
+    env.ok(&[ix], &g, &[]);
+    let ix = env.ix_open(fx, &nb.pubkey(), &nb.pubkey(), 0, cn, SOL, 7);
+    env.fails(&[ix], &nb, &[], "Paused");
+    let ix = env.ix_set_pause(&g.pubkey(), 0, PAUSE_BORROW, false);
+    env.ok(&[ix], &g, &[]);
+
+    // set_limits: 15% equity share, 1% R start → a loan above the old cap opens
+    let mut a = Env::default_limits();
+    a.token_cap_equity_bps = 1_500;
+    a.cap_start_r_bps = 100;
+    env.set_limits(a);
+    env.next_slot();
+    let ix = env.ix_open(fx, &nb.pubkey(), &nb.pubkey(), 0, cn, 2 * SOL, 7);
+    env.ok(&[ix], &nb, &[]);
+    let m = env.market(fx);
+    assert!(m.debt_cap > old_cap, "cap {} not above the old {old_cap}", m.debt_cap);
+    assert_eq!(m.total_debt, 5 * SOL);
+
+    // repay and a HARD liquidation on the upgraded program
+    let (b0, l0) = &loans[0];
+    let ix = env.ix_repay(fx, &b0.pubkey(), l0, &b0.pubkey(), u64::MAX);
+    env.ok(&[ix], b0, &[]);
+    assert_eq!(env.loan(l0).status, vouch::LoanStatus::Repaid);
+    let (b1, l1) = &loans[1];
+    env.move_price(fx, 30, 100);
+    env.crank_dense(fx, 130);
+    let ix = env.ix_flag(fx, l1);
+    env.ok(&[ix], &k, &[]);
+    env.next_slot();
+    assert_eq!(env.loan(l1).breach_kind, vouch::BreachKind::Hard);
+    let ix = env.ix_liquidate(fx, &k.pubkey(), l1, &b1.pubkey());
+    env.ok(&[ix_cu(LIQUIDATE_CU_LIMIT), ix], &k, &[]);
+    // −70% leaves 3 SOL of collateral worth ≈ 0.9 SOL against 1.5 SOL: the whole bag is sold and the
+    // shortfall written off through the §6.10 waterfall (or, clamped by the sale window, cured)
+    let l = env.loan(l1);
+    assert!(
+        matches!(l.status, vouch::LoanStatus::Repaid | vouch::LoanStatus::BadDebt) || l.breach_since == 0,
+        "HARD sale neither closed nor cured the loan: {:?}",
+        l.status
+    );
+    if l.status == vouch::LoanStatus::BadDebt {
+        assert_eq!((l.collateral, l.principal), (0, 0));
+        assert!(env.pool().bad_debt_total > 0);
+    }
+    env.assert_vault_invariant();
+    env.assert_seller_clean(fx);
+}
