@@ -9,12 +9,12 @@ and the known gaps.
 | | |
 |---|---|
 | Program ID | **Mainnet: `LUGef4EP4QPEsB6YX2k6qFYAzsVigat6wRmjjDJ1P5L`** (`declare_id!`, `Anchor.toml` `[programs.mainnet]`). Devnet staging runs the same code under `5ngdqLkba9i6Vy8Yaj7bq2d7CUZCZ7RyQ4MHcBrXgiBC` (`constants::DEVNET_PROGRAM_ID`, the only ID a `devnet-gates` build compiles with) |
-| Verifiable build | `solana-verify build --library-name vouch --arch v3 --base-image solanafoundation/solana-verifiable-build@sha256:06efdbb110abe38f76b89e0a41ed0605884f854396ae8fafce5ec85cd7603996` at commit `46dd51c` of https://github.com/realdoomsman/lug-solana-program gives executable hash **`91f5d9737ed3329b3dce3397d7e0e559ebd7fd65fc7fd35f74645017c1b8e9d5`** |
+| Verifiable build | `solana-verify build --library-name vouch --arch v3 --base-image solanafoundation/solana-verifiable-build@sha256:06efdbb110abe38f76b89e0a41ed0605884f854396ae8fafce5ec85cd7603996` at commit `9eb25d6` of https://github.com/realdoomsman/lug-solana-program gives executable hash **`3963df3af56858c19e02f1351df8aed17c78f7af61c575a8bad979e628d8ae69`**, the program on mainnet (release 1.1.0: Limits). The previous release 1.0.0 was commit `46dd51c`, hash `91f5d9737ed3329b3dce3397d7e0e559ebd7fd65fc7fd35f74645017c1b8e9d5` |
 | Audit | No external audit yet; internal review rounds only (`audit/`, `SECURITY-FINDINGS.md`). Security contact: security@lug.fun, policy https://lug.fun/security |
 | Toolchain | Anchor 1.2.2, Agave 4.4.2 (pinned in `Anchor.toml`), sBPF **v3** (ELF e_flags `03`) |
 | IDL / types | `idl/vouch.json`, `idl/vouch.ts` (copied from `target/` on every build) |
 | TS client | `clients/ts` (`@vouch/program-client`): IDL, Anchor types, every PDA from §6.3 (Diamond included), the `px`/`sale` account groups, Diamond fee/payoff helpers |
-| Size | 1.67 MB `.so` (1,672,360 bytes) |
+| Size | 1.70 MB `.so` (1,696,808 bytes) |
 
 ## Architecture
 
